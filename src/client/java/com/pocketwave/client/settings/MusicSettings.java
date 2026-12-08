@@ -22,10 +22,14 @@ public final class MusicSettings {
 
 	private static final int DEFAULT_VOLUME = 100;
 	private static final int DEFAULT_STEP = 10;
+	private static final int DEFAULT_HUD_X = 6;
+	private static final int DEFAULT_HUD_Y = 14;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
 	private int volumePercent = DEFAULT_VOLUME;
 	private int volumeStepPercent = DEFAULT_STEP;
+	private int hudX = DEFAULT_HUD_X;
+	private int hudY = DEFAULT_HUD_Y;
 	private volatile boolean showHud = true;
 	private volatile boolean allowFfmpegDownload = false;
 	private volatile boolean onboardingFinished = false;
@@ -51,6 +55,16 @@ public final class MusicSettings {
 	public boolean showHud() {
 		ensureLoaded();
 		return showHud;
+	}
+
+	public synchronized int hudX() {
+		ensureLoaded();
+		return hudX;
+	}
+
+	public synchronized int hudY() {
+		ensureLoaded();
+		return hudY;
 	}
 
 	public boolean allowFfmpegDownload() {
@@ -79,6 +93,17 @@ public final class MusicSettings {
 		ensureLoaded();
 		this.showHud = showHud;
 		save();
+	}
+
+	public synchronized void setHudPosition(int x, int y) {
+		ensureLoaded();
+		hudX = Math.max(0, x);
+		hudY = Math.max(0, y);
+		save();
+	}
+
+	public synchronized void resetHudPosition() {
+		setHudPosition(DEFAULT_HUD_X, DEFAULT_HUD_Y);
 	}
 
 	public synchronized void setAllowFfmpegDownload(boolean allowFfmpegDownload) {
@@ -126,6 +151,12 @@ public final class MusicSettings {
 			showHud = format.showHud == null || format.showHud;
 			allowFfmpegDownload = format.allowFfmpegDownload != null && format.allowFfmpegDownload;
 			onboardingFinished = format.onboardingFinished != null && format.onboardingFinished;
+			if (format.hudX != null) {
+				hudX = Math.max(0, format.hudX);
+			}
+			if (format.hudY != null) {
+				hudY = Math.max(0, format.hudY);
+			}
 		} catch (IOException | JsonSyntaxException e) {
 			PocketWave.LOGGER.warn("Could not read settings.json", e);
 		}
@@ -142,6 +173,8 @@ public final class MusicSettings {
 		format.showHud = showHud;
 		format.allowFfmpegDownload = allowFfmpegDownload;
 		format.onboardingFinished = onboardingFinished;
+		format.hudX = hudX;
+		format.hudY = hudY;
 		Path tmp = file.resolveSibling("settings.json.tmp");
 		try {
 			Files.createDirectories(file.getParent());
@@ -179,5 +212,7 @@ public final class MusicSettings {
 		Boolean showHud;
 		Boolean allowFfmpegDownload;
 		Boolean onboardingFinished;
+		Integer hudX;
+		Integer hudY;
 	}
 }

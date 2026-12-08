@@ -79,6 +79,10 @@ public final class ChatFeedback {
 			return "Spotify is not supported (requires login/DRM). Use YouTube, local files, or another supported link.";
 		}
 
+		if (lower.contains("requested format is not available") || lower.contains("only images are available")) {
+			return "YouTube didn't offer a usable audio format for that video. Try another link.";
+		}
+
 		String firstLine = raw.lines()
 				.map(String::trim)
 				.filter(line -> !line.isEmpty())

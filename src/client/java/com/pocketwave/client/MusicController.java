@@ -73,7 +73,7 @@ public final class MusicController {
 	}
 
 	public void playQuery(String queryOrUrl) {
-		String trimmed = queryOrUrl.trim();
+		String trimmed = YtDlpService.canonicalizeMediaUrl(queryOrUrl);
 		if (trimmed.isEmpty()) {
 			ChatFeedback.error("Usage: /music play <url|search terms>");
 			return;
@@ -130,7 +130,7 @@ public final class MusicController {
 	}
 
 	public void queueQuery(String queryOrUrl) {
-		String trimmed = queryOrUrl.trim();
+		String trimmed = YtDlpService.canonicalizeMediaUrl(queryOrUrl);
 		if (trimmed.isEmpty()) {
 			ChatFeedback.error("Usage: /music queue <url|search terms>");
 			return;
@@ -245,6 +245,7 @@ public final class MusicController {
 		for (QueuedItem item : toStart) {
 			startPreload(item);
 		}
+		armNextClip();
 	}
 
 	private boolean playNextFromPlaylist() {
@@ -285,7 +286,10 @@ public final class MusicController {
 		PlaylistSong song = playlist.songs().get(clamped);
 		setCurrentSource(kindOf(song), song.value());
 
-		QueuedItem readyItem = takeMatchingPreload(song);
+		QueuedItem readyItem;
+		synchronized (playlistPreloads) {
+			readyItem = takeMatchingPreload(song);
+		}
 		if (readyItem != null) {
 			YtDlpService.PreparedTrack ready = readyItem.takePrepared();
 			if (ready != null) {
@@ -303,6 +307,7 @@ public final class MusicController {
 		preloadPlaylistAhead();
 	}
 
+	/** Caller must hold {@link #playlistPreloads} lock. */
 	private QueuedItem takeMatchingPreload(PlaylistSong song) {
 		for (int i = 0; i < playlistPreloads.size(); i++) {
 			QueuedItem item = playlistPreloads.get(i);
@@ -326,26 +331,35 @@ public final class MusicController {
 		}
 
 		List<PlaylistSong> wanted = upcomingPlaylistSongs(playlist);
-		List<QueuedItem> kept = new ArrayList<>();
-		for (PlaylistSong song : wanted) {
-			QueuedItem existing = takeMatchingPreload(song);
-			if (existing != null) {
-				kept.add(existing);
-			} else {
-				QueuedItem item = new QueuedItem(kindOf(song), song.value());
-				kept.add(item);
-				startPreload(item);
+		List<QueuedItem> toStart = new ArrayList<>();
+		List<QueuedItem> leftovers = new ArrayList<>();
+		synchronized (playlistPreloads) {
+			List<QueuedItem> kept = new ArrayList<>();
+			for (PlaylistSong song : wanted) {
+				QueuedItem existing = takeMatchingPreload(song);
+				if (existing != null) {
+					kept.add(existing);
+				} else {
+					QueuedItem item = new QueuedItem(kindOf(song), song.value());
+					kept.add(item);
+					toStart.add(item);
+				}
 			}
+			leftovers.addAll(playlistPreloads);
+			playlistPreloads.clear();
+			playlistPreloads.addAll(kept);
 		}
-		for (QueuedItem leftover : playlistPreloads) {
+		for (QueuedItem leftover : leftovers) {
 			YtDlpService.PreparedTrack track = leftover.peekPrepared();
 			if (track != null) {
 				player.discardNextIf(track.wavFile());
 			}
 			leftover.discard();
 		}
-		playlistPreloads.clear();
-		playlistPreloads.addAll(kept);
+		for (QueuedItem item : toStart) {
+			startPreload(item);
+		}
+		armNextClip();
 	}
 
 	private List<PlaylistSong> upcomingPlaylistSongs(Playlist playlist) {
@@ -378,14 +392,18 @@ public final class MusicController {
 	}
 
 	private void discardPlaylistPreloads() {
-		for (QueuedItem item : playlistPreloads) {
+		List<QueuedItem> discarded;
+		synchronized (playlistPreloads) {
+			discarded = new ArrayList<>(playlistPreloads);
+			playlistPreloads.clear();
+		}
+		for (QueuedItem item : discarded) {
 			YtDlpService.PreparedTrack track = item.peekPrepared();
 			if (track != null) {
 				player.discardNextIf(track.wavFile());
 			}
 			item.discard();
 		}
-		playlistPreloads.clear();
 	}
 
 	private void playPrepared(YtDlpService.PreparedTrack track) {
@@ -430,7 +448,10 @@ public final class MusicController {
 					case LOCAL -> localFiles.prepare(item.value(), msg -> {
 					});
 				};
-				item.complete(track);
+				if (!item.complete(track)) {
+					YtDlpService.deleteQuietly(track.workDir());
+					return;
+				}
 				armNextClip();
 			} catch (Exception e) {
 				item.fail(e.getMessage());
@@ -442,7 +463,9 @@ public final class MusicController {
 	private void startJob(String startMessage, TrackSupplier supplier) {
 		int epoch = jobEpoch.incrementAndGet();
 		cancelJob();
-		player.stop();
+		// Stop the current clip without discarding a preloaded follower — play() will
+		// only drop next if it was a half-armed copy of the track being opened.
+		player.stopCurrentKeepNext();
 		cleanupWorkDir();
 
 		loading = true;
@@ -483,10 +506,15 @@ public final class MusicController {
 	}
 
 	private void rememberPlaylistTitle(String title) {
-		if (activePlaylistName == null || title == null || title.isBlank()) {
+		if (activePlaylistName == null || title == null || title.isBlank() || currentValue == null) {
 			return;
 		}
-		PlaylistStore.INSTANCE.updateSongTitle(activePlaylistName, playlistIndex, title);
+		// Bind by the song value currently playing — never by playlistIndex alone,
+		// which can drift if the playlist is edited mid-play or a queue item finishes.
+		PlaylistSong.Kind kind = currentKind == QueuedItem.Kind.LOCAL
+				? PlaylistSong.Kind.LOCAL
+				: PlaylistSong.Kind.QUERY;
+		PlaylistStore.INSTANCE.updateSongTitleForValue(activePlaylistName, kind, currentValue, title);
 	}
 
 	private void onPlaylistPlayFailed() {
@@ -554,25 +582,19 @@ public final class MusicController {
 
 	public void volumeUp() {
 		player.adjustVolume(MusicSettings.INSTANCE.volumeStep());
-		persistVolume();
 		ChatFeedback.info("Volume: " + percent() + "%");
 	}
 
 	public void volumeDown() {
 		player.adjustVolume(-MusicSettings.INSTANCE.volumeStep());
-		persistVolume();
 		ChatFeedback.info("Volume: " + percent() + "%");
 	}
 
+	/** Live playback volume only — default/saved volume is set in {@code /music settings}. */
 	public void setVolumePercent(int percent) {
 		int clamped = Math.max(0, Math.min(100, percent));
 		player.setVolume(clamped / 100f);
-		persistVolume();
 		ChatFeedback.info("Volume: " + clamped + "%");
-	}
-
-	private void persistVolume() {
-		MusicSettings.INSTANCE.setVolumePercent(percent());
 	}
 
 	public void nowPlaying() {
@@ -612,6 +634,11 @@ public final class MusicController {
 		return percent();
 	}
 
+	/** 0–1 through the current track (0 while loading / idle). */
+	public float playbackProgress() {
+		return player.progressFraction();
+	}
+
 	public String hudTitle() {
 		if (loading) {
 			return "Loading...";
@@ -646,6 +673,9 @@ public final class MusicController {
 	/**
 	 * Decode the immediate next WAV into the player (queue head, else playlist next).
 	 * Only one extra clip is kept in memory.
+	 * <p>
+	 * If the next item exists but is not ready yet, leave any currently armed next alone —
+	 * discarding here raced with in-flight preloads and dropped seamless handoffs.
 	 */
 	private void armNextClip() {
 		QueuedItem next = peekNextItem();
@@ -655,7 +685,6 @@ public final class MusicController {
 		}
 		YtDlpService.PreparedTrack track = next.peekPrepared();
 		if (track == null || track.wavFile() == null) {
-			player.discardNext();
 			return;
 		}
 		player.prepareNext(track.wavFile());
@@ -668,7 +697,9 @@ public final class MusicController {
 				return head;
 			}
 		}
-		return playlistPreloads.isEmpty() ? null : playlistPreloads.get(0);
+		synchronized (playlistPreloads) {
+			return playlistPreloads.isEmpty() ? null : playlistPreloads.get(0);
+		}
 	}
 
 	private void clearPlaylistSession() {
@@ -729,6 +760,7 @@ public final class MusicController {
 		private String error;
 		private boolean done;
 		private boolean preloadStarted;
+		private boolean discarded;
 
 		QueuedItem(Kind kind, String value) {
 			this.kind = kind;
@@ -745,14 +777,14 @@ public final class MusicController {
 
 		boolean canStartPreload() {
 			synchronized (lock) {
-				return !preloadStarted && !done;
+				return !discarded && !preloadStarted && !done;
 			}
 		}
 
-		/** Returns false if preload already started or finished. */
+		/** Returns false if preload already started, finished, or discarded. */
 		boolean markPreloadStarted() {
 			synchronized (lock) {
-				if (preloadStarted || done) {
+				if (discarded || preloadStarted || done) {
 					return false;
 				}
 				preloadStarted = true;
@@ -761,7 +793,13 @@ public final class MusicController {
 		}
 
 		boolean matches(PlaylistSong song) {
-			return kindOf(song) == kind && song.value().equals(value);
+			if (kindOf(song) != kind) {
+				return false;
+			}
+			if (kind == Kind.LOCAL) {
+				return song.value().equals(value);
+			}
+			return YtDlpService.mediaKey(song.value()).equals(YtDlpService.mediaKey(value));
 		}
 
 		String display() {
@@ -779,11 +817,18 @@ public final class MusicController {
 			}
 		}
 
-		void complete(YtDlpService.PreparedTrack track) {
+		/**
+		 * @return false if this item was discarded — caller must delete the track
+		 */
+		boolean complete(YtDlpService.PreparedTrack track) {
 			synchronized (lock) {
+				if (discarded) {
+					return false;
+				}
 				prepared = track;
 				done = true;
 				lock.notifyAll();
+				return true;
 			}
 		}
 
@@ -795,6 +840,9 @@ public final class MusicController {
 
 		void fail(String message) {
 			synchronized (lock) {
+				if (discarded) {
+					return;
+				}
 				error = message == null ? "error" : message;
 				done = true;
 				lock.notifyAll();
@@ -814,7 +862,7 @@ public final class MusicController {
 		 */
 		YtDlpService.PreparedTrack awaitOrFetch(YtDlpService ytDlp, LocalFileService localFiles) throws Exception {
 			synchronized (lock) {
-				while (!done && preloadStarted) {
+				while (!done && preloadStarted && !discarded) {
 					lock.wait(200);
 				}
 				if (prepared != null) {
@@ -836,6 +884,7 @@ public final class MusicController {
 			Future<?> future;
 			YtDlpService.PreparedTrack track;
 			synchronized (lock) {
+				discarded = true;
 				future = preloadFuture;
 				track = prepared;
 				prepared = null;

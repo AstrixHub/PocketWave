@@ -101,7 +101,7 @@ public final class PlaylistStore {
 		}
 		Playlist playlist = playlists.get(index);
 		List<PlaylistSong> songs = new ArrayList<>(playlist.songs());
-		songs.add(song);
+		songs.add(canonicalizeSong(song));
 		playlists.set(index, playlist.withSongs(songs));
 		save();
 		return true;
@@ -161,6 +161,40 @@ public final class PlaylistStore {
 		songs.set(songIndex, current.withTitle(title));
 		playlists.set(index, playlist.withSongs(songs));
 		save();
+	}
+
+	/**
+	 * Updates the title of the first song whose kind/value match (YouTube links
+	 * compared by video id so {@code &list=} junk does not matter).
+	 */
+	public synchronized void updateSongTitleForValue(String name, PlaylistSong.Kind kind, String value, String title) {
+		ensureLoaded();
+		if (title == null || title.isBlank() || value == null || value.isBlank()) {
+			return;
+		}
+		int index = indexOf(name);
+		if (index < 0) {
+			return;
+		}
+		Playlist playlist = playlists.get(index);
+		List<PlaylistSong> songs = new ArrayList<>(playlist.songs());
+		String key = mediaKey(kind, value);
+		for (int i = 0; i < songs.size(); i++) {
+			PlaylistSong current = songs.get(i);
+			if (current.kind() != kind) {
+				continue;
+			}
+			if (!mediaKey(current.kind(), current.value()).equals(key)) {
+				continue;
+			}
+			if (title.equals(current.displayTitle())) {
+				return;
+			}
+			songs.set(i, current.withTitle(title));
+			playlists.set(index, playlist.withSongs(songs));
+			save();
+			return;
+		}
 	}
 
 	private int indexOf(String name) {
@@ -278,7 +312,25 @@ public final class PlaylistStore {
 		if (raw.kind != null && raw.kind.equalsIgnoreCase("LOCAL")) {
 			kind = PlaylistSong.Kind.LOCAL;
 		}
-		return new PlaylistSong(kind, raw.value.trim(), raw.displayTitle);
+		return canonicalizeSong(new PlaylistSong(kind, raw.value.trim(), raw.displayTitle));
+	}
+
+	private static PlaylistSong canonicalizeSong(PlaylistSong song) {
+		if (song.kind() == PlaylistSong.Kind.LOCAL) {
+			return song;
+		}
+		String canonical = com.pocketwave.client.audio.YtDlpService.canonicalizeMediaUrl(song.value());
+		if (canonical.equals(song.value())) {
+			return song;
+		}
+		return new PlaylistSong(song.kind(), canonical, song.displayTitle());
+	}
+
+	private static String mediaKey(PlaylistSong.Kind kind, String value) {
+		if (kind == PlaylistSong.Kind.LOCAL) {
+			return "local:" + value;
+		}
+		return com.pocketwave.client.audio.YtDlpService.mediaKey(value);
 	}
 
 	private static FilePlaylist toFile(Playlist playlist) {

@@ -10,6 +10,10 @@ base {
 	archivesName = 'pocketwave'
 }
 
+// pocketwave-1.0.5+mc26.2.jar (mod version + Minecraft target)
+def pocketwaveJarName = "pocketwave-${project.version}+mc${project.minecraft_version}.jar"
+def pocketwaveSourcesJarName = "pocketwave-${project.version}+mc${project.minecraft_version}-sources.jar"
+
 repositories {
 }
 
@@ -159,6 +163,8 @@ java {
 }
 
 jar {
+	archiveFileName = pocketwaveJarName
+
 	def projectName = project.name
 	inputs.property "projectName", projectName
 
@@ -178,7 +184,13 @@ jar {
 
 // Natives are large; keep them out of the sources jar.
 tasks.named("sourcesJar", Jar).configure {
+	archiveFileName = pocketwaveSourcesJarName
 	exclude("natives/**")
+}
+
+// Loom remap output (used on some port lines) keeps the same public name.
+tasks.matching { it.name == "remapJar" }.configureEach {
+	it.archiveFileName = pocketwaveJarName
 }
 
 publishing {

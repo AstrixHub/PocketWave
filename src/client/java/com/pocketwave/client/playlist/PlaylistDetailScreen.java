@@ -182,6 +182,7 @@ final class PlaylistDetailScreen extends Screen {
 			ChatFeedback.error("Type a song name or URL to add.");
 			return;
 		}
+		query = com.pocketwave.client.audio.YtDlpService.canonicalizeMediaUrl(query);
 		PlaylistSong song = new PlaylistSong(PlaylistSong.Kind.QUERY, query, null);
 		if (!PlaylistStore.INSTANCE.addSong(this.playlistName, song)) {
 			ChatFeedback.error("Could not add that song.");

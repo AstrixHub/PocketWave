@@ -50,7 +50,7 @@ Unbound by default
 
 ### Settings:
 
-`/music settings` lets you set the default volume (next song starts at that level), how much volup/voldown changes, whether the now-playing HUD shows, and whether PocketWave may download ffmpeg. There’s also a **Setup guide** button that walks you through how PocketWave works (same guide that opens the first time you join a world).
+`/music settings` lets you set the default volume (next song starts at that level), how much volup/voldown changes, whether the now-playing HUD shows, and whether PocketWave may download ffmpeg. You can also drag the HUD preview to move it (or hit Reset HUD). There’s a **Setup guide** button that walks you through how PocketWave works (same guide that opens the first time you join a world).
 
 ### Setup Guide:
 
@@ -58,7 +58,7 @@ PocketWave's Setup Guide will walk you through how PocketWave works, the command
 
 ### HUD:
 
-While a track is playing or paused (Or loading), a small widget appears in the **top-left** - Song title and a thin volume bar. Stays out of the crosshair/hotbar area and hides with the rest of the HUD (F1).
+While a track is playing or paused (Or loading), a small widget shows the song title and a thin volume bar. It starts top-left, but you can drag it in `/music settings`. Hides with the rest of the HUD (F1).
 
 ### How it works:
 

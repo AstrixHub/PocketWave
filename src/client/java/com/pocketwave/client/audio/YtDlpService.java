@@ -35,10 +35,10 @@ public final class YtDlpService {
 		downloadCmd.add("--no-progress");
 		downloadCmd.add("--ffmpeg-location");
 		downloadCmd.add(ffmpeg.getParent() != null ? ffmpeg.getParent().toString() : ffmpeg.toString());
+		// Prefer audio-only; fall back to progressive A/V. Do not pin player_client —
+		// android/web often hit YouTube SABR experiments and return zero formats.
 		downloadCmd.add("-f");
 		downloadCmd.add("bestaudio/best");
-		downloadCmd.add("--extractor-args");
-		downloadCmd.add("youtube:player_client=android,web");
 		downloadCmd.add("-o");
 		downloadCmd.add(outputTemplate.toString());
 		downloadCmd.add("--print");
@@ -119,7 +119,7 @@ public final class YtDlpService {
 		String lower = trimmed.toLowerCase(Locale.ROOT);
 
 		if (lower.startsWith("https://") || lower.startsWith("http://")) {
-			return trimmed;
+			return canonicalizeMediaUrl(trimmed);
 		}
 		if (lower.contains("://")) {
 			throw new IOException("Only http:// and https:// links are supported.");
@@ -137,6 +137,101 @@ public final class YtDlpService {
 		}
 
 		return "ytsearch1:" + searchQuery;
+	}
+
+	/**
+	 * Strips playlist/index junk from YouTube links so downloads and playlist matching
+	 * key off the video id only. Non-YouTube http(s) URLs are returned unchanged.
+	 */
+	public static String canonicalizeMediaUrl(String urlOrQuery) {
+		if (urlOrQuery == null) {
+			return "";
+		}
+		String trimmed = urlOrQuery.trim();
+		String videoId = extractYoutubeVideoId(trimmed);
+		if (videoId != null) {
+			return "https://www.youtube.com/watch?v=" + videoId;
+		}
+		return trimmed;
+	}
+
+	/**
+	 * Stable key for comparing playlist/queue entries (same video with different
+	 * {@code &list=} junk should match).
+	 */
+	public static String mediaKey(String urlOrQuery) {
+		String canonical = canonicalizeMediaUrl(urlOrQuery);
+		String lower = canonical.toLowerCase(Locale.ROOT);
+		if (lower.startsWith("https://www.youtube.com/watch?v=")) {
+			return "yt:" + canonical.substring("https://www.youtube.com/watch?v=".length());
+		}
+		return lower;
+	}
+
+	private static String extractYoutubeVideoId(String url) {
+		String lower = url.toLowerCase(Locale.ROOT);
+		if (!(lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("youtube-nocookie.com"))) {
+			return null;
+		}
+		try {
+			java.net.URI uri = java.net.URI.create(url);
+			String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+			String path = uri.getPath() == null ? "" : uri.getPath();
+
+			if (host.equals("youtu.be") || host.endsWith(".youtu.be")) {
+				String id = path.startsWith("/") ? path.substring(1) : path;
+				int slash = id.indexOf('/');
+				if (slash >= 0) {
+					id = id.substring(0, slash);
+				}
+				return validYoutubeId(id);
+			}
+
+			if (path.startsWith("/shorts/") || path.startsWith("/embed/") || path.startsWith("/live/")) {
+				String id = path.substring(path.indexOf('/', 1) + 1);
+				int slash = id.indexOf('/');
+				if (slash >= 0) {
+					id = id.substring(0, slash);
+				}
+				return validYoutubeId(id);
+			}
+
+			String query = uri.getQuery();
+			if (query != null) {
+				for (String part : query.split("&")) {
+					int eq = part.indexOf('=');
+					if (eq <= 0) {
+						continue;
+					}
+					String key = part.substring(0, eq);
+					String value = part.substring(eq + 1);
+					if (key.equalsIgnoreCase("v")) {
+						return validYoutubeId(value);
+					}
+				}
+			}
+		} catch (IllegalArgumentException ignored) {
+			return null;
+		}
+		return null;
+	}
+
+	private static String validYoutubeId(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String id = raw.trim();
+		if (id.length() < 8 || id.length() > 20) {
+			return null;
+		}
+		for (int i = 0; i < id.length(); i++) {
+			char c = id.charAt(i);
+			if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9')
+					&& c != '-' && c != '_') {
+				return null;
+			}
+		}
+		return id;
 	}
 
 	/**
@@ -397,7 +492,8 @@ public final class YtDlpService {
 		}
 
 		private static String normalize(String text) {
-			return text.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
+			// Keep letters from any script (Chinese, etc.), not just ASCII a-z.
+			return text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
 		}
 	}
 

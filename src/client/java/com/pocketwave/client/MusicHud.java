@@ -4,6 +4,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.CommonColors;
@@ -13,16 +14,19 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 
 import com.pocketwave.PocketWave;
 import com.pocketwave.client.settings.MusicSettings;
+import com.pocketwave.client.settings.SettingsScreen;
 
 /**
- * Tiny top-left now-playing widget — short title, XP-styled volume bar, status.
- * Kept out of the center/bottom so it stays out of a PVP sightline.
+ * Tiny now-playing widget — title, thin track progress, XP volume bar, status.
+ * Position is saved in settings and can be dragged from {@code /music settings}.
  */
-final class MusicHud {
-	private static final int MARGIN_X = 6;
-	private static final int MARGIN_Y = 14;
+public final class MusicHud {
+	public static final int DEFAULT_X = 6;
+	public static final int DEFAULT_Y = 14;
 	/** Compact fixed content width — long titles are ellipsized to fit. */
-	private static final int CONTENT_WIDTH = 96;
+	public static final int CONTENT_WIDTH = 96;
+	private static final int PROGRESS_HEIGHT = 2;
+	private static final int PROGRESS_GAP = 2;
 	private static final int BAR_HEIGHT = 5;
 	private static final int BAR_GAP = 3;
 	private static final int STATUS_GAP = 2;
@@ -36,6 +40,10 @@ final class MusicHud {
 	private static final int PAUSED_COLOR = 0xFFB0B0B0;
 	private static final int STATUS_COLOR = 0xFFA8E6A0;
 	private static final int STATUS_DIM = 0xFF9A9A9A;
+	private static final int PREVIEW_OUTLINE = 0xFFFFFFFF;
+	/** Dim track under the played portion (YouTube-style scrub bar). */
+	private static final int PROGRESS_TRACK = 0x55FFFFFF;
+	private static final int PROGRESS_FILL = 0xFFE53935;
 
 	private static String cachedTitleSource;
 	private static String cachedLabel = "";
@@ -47,12 +55,54 @@ final class MusicHud {
 	private MusicHud() {
 	}
 
-	static void register() {
+	public static void register() {
 		HudElementRegistry.attachElementAfter(
 				VanillaHudElements.MISC_OVERLAYS,
 				PocketWave.id("now_playing"),
 				MusicHud::extract
 		);
+	}
+
+	public static int boxWidth() {
+		return CONTENT_WIDTH + PAD * 2;
+	}
+
+	public static int boxHeight(Font font, boolean showStatus) {
+		return PAD + font.lineHeight
+				+ PROGRESS_GAP + PROGRESS_HEIGHT
+				+ BAR_GAP + BAR_HEIGHT
+				+ (showStatus ? STATUS_GAP + font.lineHeight : 0) + PAD;
+	}
+
+	public static boolean contains(Font font, int hudX, int hudY, boolean showStatus, double mouseX, double mouseY) {
+		int w = boxWidth();
+		int h = boxHeight(font, showStatus);
+		return mouseX >= hudX && mouseX < hudX + w && mouseY >= hudY && mouseY < hudY + h;
+	}
+
+	public static void clampToScreen(Minecraft client, int[] xy) {
+		if (client == null) {
+			return;
+		}
+		int maxX = Math.max(0, client.getWindow().getGuiScaledWidth() - boxWidth());
+		int maxY = Math.max(0, client.getWindow().getGuiScaledHeight() - boxHeight(client.font, true));
+		xy[0] = Math.max(0, Math.min(maxX, xy[0]));
+		xy[1] = Math.max(0, Math.min(maxY, xy[1]));
+	}
+
+	/**
+	 * Draws a sample HUD used while arranging it in settings.
+	 */
+	public static void drawPreview(GuiGraphicsExtractor graphics, Font font, int x, int y, int volumePercent, boolean outline) {
+		drawAt(graphics, font, x, y, "PocketWave", "Drag to move", false, volumePercent, 0.42f);
+		if (outline) {
+			int right = x + boxWidth();
+			int bottom = y + boxHeight(font, true);
+			graphics.fill(x - 1, y - 1, right + 1, y, PREVIEW_OUTLINE);
+			graphics.fill(x - 1, bottom, right + 1, bottom + 1, PREVIEW_OUTLINE);
+			graphics.fill(x - 1, y, x, bottom, PREVIEW_OUTLINE);
+			graphics.fill(right, y, right + 1, bottom, PREVIEW_OUTLINE);
+		}
 	}
 
 	private static void extract(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
@@ -62,6 +112,12 @@ final class MusicHud {
 		}
 
 		Minecraft client = Minecraft.getInstance();
+		Screen screen = client.gui.screen();
+		// Settings draws its own draggable preview.
+		if (screen instanceof SettingsScreen) {
+			return;
+		}
+
 		Font font = client.font;
 		boolean paused = music.isPaused();
 		boolean looping = music.isLooping();
@@ -76,15 +132,36 @@ final class MusicHud {
 			cachedLabel = ellipsize(font, title, CONTENT_WIDTH);
 			cachedStatus = statusLine(paused, looping, queued);
 		}
-		String status = cachedStatus;
-		boolean showStatus = !status.isEmpty();
-		String label = cachedLabel;
 
-		int x = MARGIN_X;
-		int y = MARGIN_Y;
-		int boxBottom = y + PAD + font.lineHeight + BAR_GAP + BAR_HEIGHT
-				+ (showStatus ? STATUS_GAP + font.lineHeight : 0) + PAD;
-		int boxRight = x + CONTENT_WIDTH + PAD * 2;
+		int x = MusicSettings.INSTANCE.hudX();
+		int y = MusicSettings.INSTANCE.hudY();
+		drawAt(
+				graphics,
+				font,
+				x,
+				y,
+				cachedLabel,
+				cachedStatus,
+				paused,
+				music.getVolumePercent(),
+				music.playbackProgress()
+		);
+	}
+
+	private static void drawAt(
+			GuiGraphicsExtractor graphics,
+			Font font,
+			int x,
+			int y,
+			String label,
+			String status,
+			boolean paused,
+			int volumePercent,
+			float progressFraction
+	) {
+		boolean showStatus = status != null && !status.isEmpty();
+		int boxBottom = y + boxHeight(font, showStatus);
+		int boxRight = x + boxWidth();
 
 		graphics.fill(x, y, boxRight, boxBottom, SCRIM);
 
@@ -92,14 +169,27 @@ final class MusicHud {
 		int textY = y + PAD;
 		graphics.text(font, label, textX, textY, paused ? PAUSED_COLOR : TITLE_COLOR, true);
 
+		int progressY = textY + font.lineHeight + PROGRESS_GAP;
+		drawProgressBar(graphics, textX, progressY, CONTENT_WIDTH, progressFraction);
+
 		int barX = textX;
-		int barY = textY + font.lineHeight + BAR_GAP;
-		drawXpVolumeBar(graphics, barX, barY, CONTENT_WIDTH, music.getVolumePercent());
+		int barY = progressY + PROGRESS_HEIGHT + BAR_GAP;
+		drawXpVolumeBar(graphics, barX, barY, CONTENT_WIDTH, volumePercent);
 
 		if (showStatus) {
 			int statusY = barY + BAR_HEIGHT + STATUS_GAP;
 			String statusLabel = ellipsize(font, status, CONTENT_WIDTH);
-			graphics.text(font, statusLabel, textX, statusY, looping || paused ? STATUS_COLOR : STATUS_DIM, true);
+			graphics.text(font, statusLabel, textX, statusY, STATUS_COLOR, true);
+		}
+	}
+
+	private static void drawProgressBar(GuiGraphicsExtractor graphics, int x, int y, int barWidth, float fraction) {
+		float clamped = Math.max(0f, Math.min(1f, fraction));
+		int fillWidth = Math.round(barWidth * clamped);
+
+		graphics.fill(x, y, x + barWidth, y + PROGRESS_HEIGHT, PROGRESS_TRACK);
+		if (fillWidth > 0) {
+			graphics.fill(x, y, x + fillWidth, y + PROGRESS_HEIGHT, PROGRESS_FILL);
 		}
 	}
 

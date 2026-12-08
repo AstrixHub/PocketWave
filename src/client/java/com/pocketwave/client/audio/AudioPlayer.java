@@ -42,7 +42,10 @@ public final class AudioPlayer {
 			return;
 		}
 
-		discardNext();
+		// Drop a half-armed copy of *this* track, but keep a different preloaded follower.
+		if (nextWav != null && nextWav.equals(normalized)) {
+			discardNext();
+		}
 		stopInternal(false);
 
 		this.clip = openClip(normalized);
@@ -63,7 +66,8 @@ public final class AudioPlayer {
 		}
 
 		Path normalized = wavFile.toAbsolutePath().normalize();
-		if (normalized.equals(nextWav) && (nextClip != null || nextDecodeStarted)) {
+		// Already armed for this path (waiting, decoding, or decoded).
+		if (normalized.equals(nextWav)) {
 			return;
 		}
 
@@ -106,9 +110,8 @@ public final class AudioPlayer {
 				applyVolumeTo(nextClip);
 			} else {
 				closeClip(decoded);
-				if (path.equals(nextWav) && nextClip == null) {
-					nextWav = null;
-				}
+				// Keep nextWav so play() can still open it from disk, and so
+				// needsNextDecode() can retry on a later tick.
 			}
 			nextDecodeStarted = false;
 		}
@@ -158,6 +161,11 @@ public final class AudioPlayer {
 
 	public synchronized void stop() {
 		discardNext();
+		stopInternal(true);
+	}
+
+	/** Stops the current clip but keeps any preloaded next track. */
+	public synchronized void stopCurrentKeepNext() {
 		stopInternal(true);
 	}
 
@@ -267,6 +275,21 @@ public final class AudioPlayer {
 
 	public synchronized boolean hasTrack() {
 		return clip != null;
+	}
+
+	/**
+	 * Playback progress from 0–1 for the current clip, or 0 if nothing is loaded.
+	 */
+	public synchronized float progressFraction() {
+		if (clip == null) {
+			return 0f;
+		}
+		long length = clip.getFrameLength();
+		if (length <= 0) {
+			return 0f;
+		}
+		long position = Math.max(0L, Math.min(length, clip.getFramePosition()));
+		return (float) position / (float) length;
 	}
 
 	/**

@@ -21,8 +21,10 @@ final class CachePaths {
 	}
 
 	static Path newWorkDir(String prefix) throws IOException {
-		Path dir = cacheDir().resolve(prefix + "-" + System.currentTimeMillis());
-		Files.createDirectories(dir);
-		return dir;
+		// Must be unique across concurrent play + preload threads. Millisecond
+		// timestamps collided and made downloads overwrite each other's WAVs
+		// (HUD title from one song, audio from another).
+		String safePrefix = (prefix == null || prefix.isBlank() ? "tmp" : prefix) + "-";
+		return Files.createTempDirectory(cacheDir(), safePrefix);
 	}
 }
